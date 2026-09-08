@@ -9,6 +9,9 @@ Both are display-only, but a dashboard that shows the same thing two different w
 a dashboard people stop trusting.
 """
 import sys, os, types, unittest
+import io
+import json
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from agentsmon import detect, dashboard
@@ -83,6 +86,34 @@ class SessionIdFallback(unittest.TestCase):
         finally:
             detect.discover_agents = orig
         self.assertIsNone(got["X"]["session_id"])
+
+
+class RuntimeJobsFeed(unittest.TestCase):
+    def test_disabled_without_config(self):
+        self.assertEqual(dashboard._runtime_jobs_state({}), ([], False))
+
+    def test_refuses_non_loopback_feed(self):
+        self.assertEqual(dashboard._runtime_jobs_state({
+            "dashboard": {"runtime_jobs_url": "https://example.com/jobs"}
+        }), ([], False))
+
+    def test_only_safe_fields_are_proxied(self):
+        response = io.BytesIO(json.dumps([{
+            "task_id": "abc",
+            "status": "completed",
+            "role": "seo-analyst",
+            "profile": "claude-seo-analyst",
+            "goal": "must stay private",
+            "result": "must stay private",
+        }]).encode())
+        with patch.object(dashboard, "urlopen", return_value=response):
+            jobs, available = dashboard._runtime_jobs_state({
+                "dashboard": {"runtime_jobs_url": "http://127.0.0.1:8780/monitor/jobs"}
+            })
+        self.assertTrue(available)
+        self.assertEqual(jobs[0]["role"], "seo-analyst")
+        self.assertNotIn("goal", jobs[0])
+        self.assertNotIn("result", jobs[0])
 
 
 if __name__ == "__main__":

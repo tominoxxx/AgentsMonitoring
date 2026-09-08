@@ -36,7 +36,13 @@ DEFAULTS = {
     # optional JSON on stdout: {"up", "latency_ms", "detail"}). Header lines "# agentsmon: key=value"
     # may set name / latency_label / timeout_seconds. Nothing here is required or published.
     "modules_dir": "~/.config/agentsmon/modules",
-    "dashboard": {"host": "127.0.0.1", "port": 8765, "poll_seconds": 15},
+    "dashboard": {
+        "host": "127.0.0.1",
+        "port": 8765,
+        "poll_seconds": 15,
+        # Optional sanitized feed exposed by a local short-lived agent runtime.
+        "runtime_jobs_url": None,
+    },
     "probe": {"interval_seconds": 60, "sla_window_days": 90, "timeline_days": 90, "min_outage_samples": 3},
     "keepalive": {"enabled": True, "interval_seconds": 60},
 }

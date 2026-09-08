@@ -20,6 +20,8 @@ import subprocess
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlparse
+from urllib.request import urlopen
 
 from . import config, db, detect, keepalive, probe
 
@@ -83,6 +85,24 @@ PAGE = r"""<!DOCTYPE html><html lang="en"><head>
       </table>
     </div>
     <p class="text-[11px] text-slate-400 mt-2">tmux sessions running an agent, linked by their <code>--resume</code> session id</p>
+    </div>
+  </section>
+
+  <section class="mb-6" data-svc="runtime-jobs">
+    <div class="svc-head flex items-center gap-2.5 mb-3 rounded-lg border px-3 py-2 bg-white border-slate-200">
+      <span class="svc-dot h-3 w-3 rounded-full bg-slate-300 shrink-0"></span>
+      <h2 class="text-base font-semibold">Runtime Jobs</h2>
+      <span class="runtime-count ml-auto text-sm font-medium text-slate-400">loading…</span>
+      <span class="svc-chev text-slate-400 text-xs ml-2 select-none" title="collapse / expand">▾</span>
+    </div>
+    <div class="svc-body rounded-lg border border-slate-200 bg-white overflow-x-auto">
+      <table class="w-full text-sm"><thead><tr class="text-[11px] uppercase tracking-wide text-slate-400 border-b border-slate-100">
+        <th class="text-left font-medium px-2 py-2">Role / Project</th>
+        <th class="text-left font-medium px-2 py-2">Profile</th>
+        <th class="text-left font-medium px-2 py-2">Model</th>
+        <th class="text-left font-medium px-2 py-2">Duration</th>
+        <th class="text-left font-medium px-2 py-2">Status</th>
+      </tr></thead><tbody id="runtime-rows"><tr><td colspan="5" class="px-3 py-3 text-slate-400">loading…</td></tr></tbody></table>
     </div>
   </section>
 
@@ -250,6 +270,22 @@ function renderAgents(root, agents){
     tb.appendChild(tr);
   });
 }
+function renderRuntimeJobs(root,jobs,available){
+  const tb=document.getElementById("runtime-rows"), running=jobs.filter(j=>j.status==="running").length;
+  q(root,".svc-dot").className="svc-dot h-3 w-3 rounded-full shrink-0 "+(running?"bg-sky-500":available?"bg-emerald-500":"bg-slate-300");
+  const count=q(root,".runtime-count");
+  count.textContent=!available?"runtime unavailable":running?`${running} running`:`${jobs.length} recent`;
+  count.className="runtime-count ml-auto text-sm font-medium "+(running?"text-sky-600":available?"text-emerald-600":"text-slate-400");
+  if(!available){tb.innerHTML=`<tr><td colspan="5" class="px-3 py-3 text-slate-400">Runtime feed unavailable.</td></tr>`;return;}
+  if(!jobs.length){tb.innerHTML=`<tr><td colspan="5" class="px-3 py-3 text-slate-400">No runtime jobs yet.</td></tr>`;return;}
+  const colours={completed:"bg-emerald-100 text-emerald-700",running:"bg-sky-100 text-sky-700",received:"bg-amber-100 text-amber-700",needs_approval:"bg-amber-100 text-amber-700",failed:"bg-rose-100 text-rose-700",cancelled:"bg-slate-100 text-slate-600"};
+  tb.innerHTML=jobs.map(j=>`<tr class="border-b border-slate-100 last:border-0">`+
+    `<td class="px-2 py-1.5"><div class="font-medium text-slate-700">${esc(j.role)}</div><div class="text-[11px] text-slate-400">${esc(j.project||j.skill||j.task_id.slice(0,8))}</div></td>`+
+    `<td class="px-2 py-1.5 text-xs text-slate-600 whitespace-nowrap">${esc(j.profile||"auto-select")}</td>`+
+    `<td class="px-2 py-1.5 text-xs text-slate-600 whitespace-nowrap">${esc(j.model||j.runtime||"pending")}</td>`+
+    `<td class="px-2 py-1.5 text-xs text-slate-500 whitespace-nowrap">${j.duration_seconds==null?"–":fmtDuration(j.duration_seconds)}</td>`+
+    `<td class="px-2 py-1.5 whitespace-nowrap"><span class="inline-block rounded px-1.5 py-0.5 text-[11px] font-medium ${colours[j.status]||colours.cancelled}">${esc(j.status)}</span></td></tr>`).join("");
+}
 // Collapsible blocks. The first OPEN_BY_DEFAULT blocks (agents table + the first service cards)
 // start expanded, the rest fold to their header line; a click on any header toggles it and the
 // choice is remembered per block in localStorage (a long list of modules stays scannable).
@@ -275,6 +311,8 @@ async function refresh(){
     const d=await (await fetch("/api/state",{credentials:"same-origin"})).json();
     const agentsRoot=document.querySelector('section[data-svc="agents"]');
     renderAgents(agentsRoot, d.agents); initCollapse(agentsRoot,"agents",0);
+    const runtimeRoot=document.querySelector('section[data-svc="runtime-jobs"]');
+    renderRuntimeJobs(runtimeRoot,d.runtime_jobs||[],!!d.runtime_jobs_available); initCollapse(runtimeRoot,"runtime-jobs",1);
     const box=document.getElementById("services"); const tpl=document.getElementById("svc-tpl");
     if(box.childElementCount!==d.services.length){
       box.innerHTML=""; d.services.forEach(()=>box.appendChild(tpl.content.cloneNode(true)));
@@ -406,6 +444,28 @@ def _agents_state(cfg: dict) -> list[dict]:
     return agents
 
 
+def _runtime_jobs_state(cfg: dict) -> tuple[list[dict], bool]:
+    """Read the runtime's local sanitized feed; never proxy arbitrary response fields."""
+    url = cfg.get("dashboard", {}).get("runtime_jobs_url")
+    if not url:
+        return [], False
+    if urlparse(url).hostname not in {"127.0.0.1", "localhost", "::1"}:
+        return [], False
+    allowed = {
+        "task_id", "status", "project", "role", "skill", "profile", "runtime", "model",
+        "created_at", "started_at", "finished_at", "duration_seconds",
+    }
+    try:
+        with urlopen(url, timeout=1.0) as response:  # noqa: S310 - admin-configured local URL
+            payload = json.loads(response.read(512_000))
+        if not isinstance(payload, list):
+            return [], False
+        jobs = [{key: item.get(key) for key in allowed} for item in payload if isinstance(item, dict)]
+        return jobs[:100], True
+    except (OSError, ValueError):
+        return [], False
+
+
 def _set_enabled(name: str, enabled: bool) -> None:
     """Persist enabled=true/false on the named agent/daemon in the RAW config file (so keepalive
     stops reviving a stopped agent). Targeted edit — preserves the rest of the user's file."""
@@ -473,7 +533,14 @@ def _state() -> bytes:
     for s in services:
         s["system_latency_ms"] = sysavg
         s["system_latency_n"] = len(lat_by_url)
-    data = {"time": int(time.time()), "agents": agents, "services": services}
+    runtime_jobs, runtime_jobs_available = _runtime_jobs_state(cfg)
+    data = {
+        "time": int(time.time()),
+        "agents": agents,
+        "runtime_jobs": runtime_jobs,
+        "runtime_jobs_available": runtime_jobs_available,
+        "services": services,
+    }
     return json.dumps(data).encode()
 
 
