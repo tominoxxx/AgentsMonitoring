@@ -91,7 +91,7 @@ PAGE = r"""<!DOCTYPE html><html lang="en"><head>
   <section class="mb-6" data-svc="runtime-jobs">
     <div class="svc-head flex items-center gap-2.5 mb-3 rounded-lg border px-3 py-2 bg-white border-slate-200">
       <span class="svc-dot h-3 w-3 rounded-full bg-slate-300 shrink-0"></span>
-      <h2 class="text-base font-semibold">Runtime Jobs</h2>
+      <h2 class="text-base font-semibold">Tracked Runtime Jobs</h2>
       <span class="runtime-count ml-auto text-sm font-medium text-slate-400">loading…</span>
       <span class="svc-chev text-slate-400 text-xs ml-2 select-none" title="collapse / expand">▾</span>
     </div>
@@ -106,6 +106,9 @@ PAGE = r"""<!DOCTYPE html><html lang="en"><head>
     </div>
   </section>
 
+  <p class="text-xs text-slate-500 mb-4">Open CLI/tmux sessions are separate from tracked work. Direct collaboration outside runtime is untracked unless explicitly registered.</p>
+  <p id="runtime-bridge-health" class="text-xs text-slate-500 mb-4"></p>
+  <div id="runtime-workflows" class="text-sm text-slate-600 mb-4"></div>
   <div id="services"></div>
   <p class="text-center text-[11px] text-slate-300" id="footer">auto-refresh</p>
 </div>
@@ -270,21 +273,25 @@ function renderAgents(root, agents){
     tb.appendChild(tr);
   });
 }
-function renderRuntimeJobs(root,jobs,available){
-  const tb=document.getElementById("runtime-rows"), running=jobs.filter(j=>j.status==="running").length;
-  q(root,".svc-dot").className="svc-dot h-3 w-3 rounded-full shrink-0 "+(running?"bg-sky-500":available?"bg-emerald-500":"bg-slate-300");
+function renderRuntimeJobs(root,jobs,available,meta={}){
+  const tb=document.getElementById("runtime-rows"), running=(meta.slots && meta.slots.active!=null)?meta.slots.active:jobs.filter(j=>["running","verifying","cancel_requested"].includes(j.status)).length;
+  const workflowBox=document.getElementById('runtime-workflows');
+  workflowBox.innerHTML=!available?'Workflow decisions cannot be verified.':
+    (meta.workflows||[]).map(w=>`<p><b>${esc(w.workflow_id)}</b> · ${esc(w.project||'—')}: ${esc(w.status)}${w.stage==null?'':` · stage ${esc(w.stage)}`}<br>${esc(w.waiting_reason||'')}</p>`).join('')+
+    (meta.external_runs||[]).map(r=>`<p>Externally reported (not runtime-owned): ${esc(r.run_id)} · ${esc((r.metadata||{}).role||'—')} · ${esc((r.metadata||{}).project||'—')} · ${esc((r.metadata||{}).status||'unknown')} · ${esc((r.metadata||{}).runtime||'—')} · actual model ${esc((r.metadata||{}).actual_model||'unverified')}; observed ${esc(r.updated_at||'unknown')}</p>`).join('');
+  q(root,".svc-dot").className="svc-dot h-3 w-3 rounded-full shrink-0 "+(!available?"bg-amber-500":running?"bg-sky-500":"bg-emerald-500");
   const count=q(root,".runtime-count");
-  count.textContent=!available?"runtime unavailable":running?`${running} running`:`${jobs.length} recent`;
-  count.className="runtime-count ml-auto text-sm font-medium "+(running?"text-sky-600":available?"text-emerald-600":"text-slate-400");
-  if(!available){tb.innerHTML=`<tr><td colspan="5" class="px-3 py-3 text-slate-400">Runtime feed unavailable.</td></tr>`;return;}
+  count.textContent=!available?(meta.stale?"runtime unavailable":"runtime degraded"):running?`${running} running`:`${jobs.length} recent`;
+  count.className="runtime-count ml-auto text-sm font-medium "+(!available?"text-amber-700":running?"text-sky-600":"text-emerald-600");
+  if(!available){tb.innerHTML=`<tr><td colspan="5" class="px-3 py-3 text-amber-700">State cannot be verified. Last observation: ${esc(meta.observed_at||"none")} (${esc(meta.reason||"unavailable")}). Cached work is not evidence of current execution.</td></tr>`;return;}
   if(!jobs.length){tb.innerHTML=`<tr><td colspan="5" class="px-3 py-3 text-slate-400">No runtime jobs yet.</td></tr>`;return;}
   const colours={completed:"bg-emerald-100 text-emerald-700",running:"bg-sky-100 text-sky-700",received:"bg-amber-100 text-amber-700",needs_approval:"bg-amber-100 text-amber-700",failed:"bg-rose-100 text-rose-700",cancelled:"bg-slate-100 text-slate-600"};
   tb.innerHTML=jobs.map(j=>`<tr class="border-b border-slate-100 last:border-0">`+
-    `<td class="px-2 py-1.5"><div class="font-medium text-slate-700">${esc(j.role)}</div><div class="text-[11px] text-slate-400">${esc(j.project||j.skill||j.task_id.slice(0,8))}</div></td>`+
+    `<td class="px-2 py-1.5"><div class="font-medium text-slate-700">${esc(j.role)}</div><div class="text-[11px] text-slate-400">${esc(j.project||"—")} · ${esc(j.task_id)}<br>${esc(j.label||"")}</div></td>`+
     `<td class="px-2 py-1.5 text-xs text-slate-600 whitespace-nowrap">${esc(j.profile||"auto-select")}</td>`+
-    `<td class="px-2 py-1.5 text-xs text-slate-600 whitespace-nowrap">${esc(j.model||j.runtime||"pending")}</td>`+
-    `<td class="px-2 py-1.5 text-xs text-slate-500 whitespace-nowrap">${j.duration_seconds==null?"–":fmtDuration(j.duration_seconds)}</td>`+
-    `<td class="px-2 py-1.5 whitespace-nowrap"><span class="inline-block rounded px-1.5 py-0.5 text-[11px] font-medium ${colours[j.status]||colours.cancelled}">${esc(j.status)}</span></td></tr>`).join("");
+    `<td class="px-2 py-1.5 text-xs text-slate-600 whitespace-nowrap">requested: ${esc(j.requested_model||"unknown")}<br>actual: ${esc(j.actual_model||"unverified")}<br>${esc(j.runtime||"")}</td>`+
+    `<td class="px-2 py-1.5 text-xs text-slate-500 whitespace-nowrap">${j.started_at?fmtDuration(Math.max(0,(Date.now()-Date.parse(j.started_at))/1000)):"–"}<br>activity: ${esc(j.last_activity_at||"unverified")}<br>attempt: ${esc(j.attempt_id||"—")}</td>`+
+    `<td class="px-2 py-1.5 whitespace-nowrap"><span class="inline-block rounded px-1.5 py-0.5 text-[11px] font-medium ${colours[j.status]||colours.cancelled}">${esc(j.status)}</span><br>${esc(j.waiting_reason||"")}<br>${esc(j.last_milestone||"")}</td></tr>`).join("");
 }
 // Collapsible blocks. The first OPEN_BY_DEFAULT blocks (agents table + the first service cards)
 // start expanded, the rest fold to their header line; a click on any header toggles it and the
@@ -312,7 +319,11 @@ async function refresh(){
     const agentsRoot=document.querySelector('section[data-svc="agents"]');
     renderAgents(agentsRoot, d.agents); initCollapse(agentsRoot,"agents",0);
     const runtimeRoot=document.querySelector('section[data-svc="runtime-jobs"]');
-    renderRuntimeJobs(runtimeRoot,d.runtime_jobs||[],!!d.runtime_jobs_available); initCollapse(runtimeRoot,"runtime-jobs",1);
+    const bridge=d.runtime_bridge||{};
+    document.getElementById('runtime-bridge-health').textContent=bridge.available?
+      `Master event delivery: ${bridge.runtime_available?'connected':'runtime unavailable'}; uncertain deliveries: ${bridge.uncertain_deliveries||0}; pending events: ${bridge.pending_events||0}; last runtime observation: ${bridge.last_event_poll_at||'none'}`:
+      `Master event delivery cannot be verified (${bridge.reason||'unavailable'}). Last bridge observation: ${bridge.observed_at||'none'}`;
+    renderRuntimeJobs(runtimeRoot,d.runtime_jobs||[],!!d.runtime_jobs_available,d.runtime_status||{}); initCollapse(runtimeRoot,"runtime-jobs",1);
     const box=document.getElementById("services"); const tpl=document.getElementById("svc-tpl");
     if(box.childElementCount!==d.services.length){
       box.innerHTML=""; d.services.forEach(()=>box.appendChild(tpl.content.cloneNode(true)));
@@ -445,25 +456,9 @@ def _agents_state(cfg: dict) -> list[dict]:
 
 
 def _runtime_jobs_state(cfg: dict) -> tuple[list[dict], bool]:
-    """Read the runtime's local sanitized feed; never proxy arbitrary response fields."""
-    url = cfg.get("dashboard", {}).get("runtime_jobs_url")
-    if not url:
-        return [], False
-    if urlparse(url).hostname not in {"127.0.0.1", "localhost", "::1"}:
-        return [], False
-    allowed = {
-        "task_id", "status", "project", "role", "skill", "profile", "runtime", "model",
-        "created_at", "started_at", "finished_at", "duration_seconds",
-    }
-    try:
-        with urlopen(url, timeout=1.0) as response:  # noqa: S310 - admin-configured local URL
-            payload = json.loads(response.read(512_000))
-        if not isinstance(payload, list):
-            return [], False
-        jobs = [{key: item.get(key) for key in allowed} for item in payload if isinstance(item, dict)]
-        return jobs[:100], True
-    except (OSError, ValueError):
-        return [], False
+    from .runtime_status import read
+    data = read(cfg)
+    return data['jobs'], data['available']
 
 
 def _set_enabled(name: str, enabled: bool) -> None:
@@ -533,12 +528,16 @@ def _state() -> bytes:
     for s in services:
         s["system_latency_ms"] = sysavg
         s["system_latency_n"] = len(lat_by_url)
-    runtime_jobs, runtime_jobs_available = _runtime_jobs_state(cfg)
+    from .runtime_status import read as read_runtime_status, bridge_health
+    runtime_status = read_runtime_status(cfg)
+    runtime_jobs, runtime_jobs_available = runtime_status["jobs"], runtime_status["available"]
     data = {
         "time": int(time.time()),
         "agents": agents,
         "runtime_jobs": runtime_jobs,
         "runtime_jobs_available": runtime_jobs_available,
+        "runtime_status": {k:v for k,v in runtime_status.items() if k != "jobs"},
+        "runtime_bridge": bridge_health(cfg),
         "services": services,
     }
     return json.dumps(data).encode()

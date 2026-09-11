@@ -138,15 +138,24 @@ def tick(cfg: dict) -> int:
              f"{'recreating session' if recreate else 'restarting'} (attempt {n})")
         _start(a, tmux_bin, recreate=recreate)
         restarts += 1
-    _save_attempts(attempts)
     for d in detect.daemon_status(cfg.get("daemons", [])):
         spec = next((x for x in cfg.get("daemons", []) if x.get("name") == d["name"]), {})
         if not spec.get("enabled", True):
             continue                       # explicitly stopped from the dashboard — don't revive it
-        if not d["up"] and spec.get("restart"):
+        key = 'daemon:' + d['name']
+        if d['up']:
+            attempts.pop(key,None)
+            continue
+        attempts[key] = attempts.get(key,0) + 1
+        threshold = max(1,int(spec.get('failure_threshold',3)))
+        # Consecutive failed observations; exponential number of passes between retries.
+        count = attempts[key]
+        retry_due = count >= threshold and (count // threshold) & ((count // threshold)-1) == 0 and count % threshold == 0
+        if retry_due and spec.get("restart"):
             _log(f"daemon '{d['name']}' down → restart")
             subprocess.run(spec["restart"], shell=True, capture_output=True, timeout=30)
             restarts += 1
+    _save_attempts(attempts)
     return restarts
 
 

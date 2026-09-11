@@ -98,17 +98,16 @@ class RuntimeJobsFeed(unittest.TestCase):
         }), ([], False))
 
     def test_only_safe_fields_are_proxied(self):
-        response = io.BytesIO(json.dumps([{
-            "task_id": "abc",
-            "status": "completed",
-            "role": "seo-analyst",
-            "profile": "claude-seo-analyst",
-            "goal": "must stay private",
-            "result": "must stay private",
-        }]).encode())
-        with patch.object(dashboard, "urlopen", return_value=response):
+        from datetime import datetime, timezone
+        from agentsmon import runtime_status
+        response = io.BytesIO(json.dumps({'health':{'ready':True,'worker_alive':True},'schema_version':1,'observed_at':datetime.now(timezone.utc).isoformat(),'slots':{},'jobs':[{
+            'task_id':'abc','status':'completed','role':'seo-analyst',
+            'profile':'claude-seo-analyst','goal':'must stay private','result':'must stay private'
+        }]}).encode())
+        with patch.object(runtime_status, 'build_opener') as opener:
+            opener.return_value.open.return_value=response
             jobs, available = dashboard._runtime_jobs_state({
-                "dashboard": {"runtime_jobs_url": "http://127.0.0.1:8780/monitor/jobs"}
+                'dashboard':{'runtime_jobs_url':'http://127.0.0.1:8780/monitor/jobs'}
             })
         self.assertTrue(available)
         self.assertEqual(jobs[0]["role"], "seo-analyst")
