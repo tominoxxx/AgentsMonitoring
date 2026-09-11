@@ -13,6 +13,7 @@ import base64
 import hashlib
 import hmac
 import json
+import mimetypes
 from pathlib import Path
 import os
 import shutil
@@ -20,7 +21,7 @@ import subprocess
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 from urllib.request import urlopen
 
 from . import config, db, detect, keepalive, probe
@@ -606,6 +607,27 @@ def _probe_loop(stop: threading.Event) -> None:
 _STATIC_TAILWIND = (Path(__file__).parent / "static" / "tailwind.js").read_bytes()
 
 
+def _preview_file(preview_root: Path | None, request_path: str) -> tuple[bytes, str] | None:
+    """Read one safe file from the configured internal MILES preview release."""
+    if preview_root is None:
+        return None
+    parsed = urlparse(request_path)
+    if parsed.query or not parsed.path.startswith("/miles/"):
+        return None
+    relative = unquote(parsed.path.removeprefix("/miles/")) or "index.html"
+    try:
+        root = preview_root.resolve(strict=True)
+        candidate = (root / relative).resolve(strict=True)
+        if not candidate.is_relative_to(root) or not candidate.is_file():
+            return None
+        body = candidate.read_bytes()
+    except (OSError, ValueError):
+        return None
+    if len(body) > 2_000_000:
+        return None
+    return body, mimetypes.guess_type(candidate.name)[0] or "application/octet-stream"
+
+
 def _loopback(host: str) -> bool:
     return host in ("127.0.0.1", "localhost", "::1")
 
@@ -640,6 +662,8 @@ def serve(host: str, port: int) -> None:
     page = PAGE.replace("POLL", str(poll)).encode()
     auth = cfg.get("dashboard", {}).get("auth") or {}
     auth_user, auth_hash = auth.get("user"), auth.get("pwhash")
+    configured_preview = cfg.get("dashboard", {}).get("miles_preview_dir")
+    preview_root = Path(configured_preview).expanduser() if configured_preview else None
 
     if cfg.get("services"):
         threading.Thread(target=_probe_loop, args=(threading.Event(),), daemon=True).start()
@@ -657,7 +681,18 @@ def serve(host: str, port: int) -> None:
             if auth_user and auth_hash and not _auth_ok(self.headers.get("Authorization"),
                                                         auth_user, auth_hash):
                 return self._denied()
-            if self.path.startswith("/api/state"):
+            if self.path == "/miles":
+                self.send_response(302)
+                self.send_header("Location", "/miles/")
+                self.end_headers()
+                return
+            preview = _preview_file(preview_root, self.path)
+            if preview is not None:
+                body, content_type = preview
+                self.send_response(200)
+                self.send_header("Content-Type", content_type)
+                self.send_header("Cache-Control", "no-store")
+            elif self.path.startswith("/api/state"):
                 body = _state()
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
