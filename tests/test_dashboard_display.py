@@ -137,6 +137,20 @@ class RuntimeRoleGroups(unittest.TestCase):
         unknown = next(role for role in roles if role['label']=='Neznámá role')
         self.assertEqual(unknown['runs'][0]['status'], 'cancel_requested')
 
+    def test_history_keeps_runtime_measurements_and_page_marks_missing_ones(self):
+        _, history = dashboard._runtime_groups([{
+            'project':'agentsmon', 'role':'developer', 'status':'completed',
+            'started_at':'2026-09-11T10:00:00Z', 'finished_at':'2026-09-11T10:02:30Z',
+            'elapsed_seconds':150, 'total_tokens':1500,
+        }, {'project':'agentsmon', 'role':'developer', 'status':'failed'}], [])
+        self.assertEqual(history[0]['total_tokens'], 1500)
+        self.assertNotIn('total_tokens', history[1])
+        self.assertIn('Začátek:', dashboard.PAGE)
+        self.assertIn('Konec:', dashboard.PAGE)
+        self.assertIn('Délka:', dashboard.PAGE)
+        self.assertIn('Tokeny:', dashboard.PAGE)
+        self.assertIn('nedostupné', dashboard.PAGE)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

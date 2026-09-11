@@ -1,11 +1,16 @@
 """Authenticated shared runtime projection. Cached observations are always marked stale."""
 import json
+import math
 from pathlib import Path
 from urllib.parse import urlparse,urlunparse
 from urllib.request import Request,build_opener,HTTPRedirectHandler
 from datetime import datetime,timezone
 
-FIELDS={'task_id','workflow_id','project','label','role','profile','runtime','requested_model','actual_model','status','attempt_id','instance_id','started_at','last_activity_at','supervisor_heartbeat_at','last_milestone','waiting_reason','updated_at'}
+# These values are measurements reported by the runtime for an individual job.  Keep them
+# explicitly listed: this feed is intentionally not a mirror of the task record, whose
+# payload may contain private instructions or results.  In particular, the dashboard must
+# never try to estimate tokens from either of those payloads.
+FIELDS={'task_id','workflow_id','project','label','role','profile','runtime','requested_model','actual_model','status','attempt_id','instance_id','started_at','finished_at','elapsed_seconds','input_tokens','output_tokens','total_tokens','last_activity_at','supervisor_heartbeat_at','last_milestone','waiting_reason','updated_at'}
 WORKFLOW_FIELDS={'workflow_id','status','project','stage','updated_at','waiting_reason'}
 EXTERNAL_FIELDS={'run_id','project','label','role','profile','runtime','actual_model','status'}
 # These are Context OS role identifiers, deliberately kept separate from runtime/profile names.
@@ -28,6 +33,19 @@ ROLE_LABELS={
 _CACHE={}
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self,*args,**kwargs):raise ValueError('Runtime redirects forbidden')
+
+
+def _safe_job(job: dict) -> dict:
+    """Project a job while keeping measurement fields typed and non-sensitive."""
+    projected={k:job.get(k) for k in FIELDS}
+    for field in ('started_at','finished_at'):
+        if not isinstance(projected[field],str):
+            projected[field]=None
+    for field in ('elapsed_seconds','input_tokens','output_tokens','total_tokens'):
+        value=projected[field]
+        if isinstance(value,bool) or not isinstance(value,(int,float)) or not math.isfinite(value) or value < 0:
+            projected[field]=None
+    return projected
 
 def read(cfg):
     settings=cfg.get('dashboard',{});url=settings.get('runtime_status_url') or settings.get('runtime_jobs_url')
@@ -72,7 +90,7 @@ def read(cfg):
             if not isinstance(role['role'],str) or not role['role'] or (role['project'] is not None and not isinstance(role['project'],str)):
                 raise ValueError('Invalid role registry entry')
             roles.append(role)
-        jobs=[{k:j.get(k) for k in FIELDS} for j in data['jobs'] if isinstance(j,dict)][:100]
+        jobs=[_safe_job(j) for j in data['jobs'] if isinstance(j,dict)][:100]
         for job in jobs:
             role=job.get('role')
             if isinstance(role,str) and role and not any(r['role']==role and r['project']==job.get('project') for r in roles):

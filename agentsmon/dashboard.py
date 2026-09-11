@@ -168,9 +168,18 @@ const VENDOR = { "anthropic":"bg-orange-100 text-orange-700", "openai":"bg-emera
   "red":"bg-rose-100 text-rose-700", "other":"bg-slate-100 text-slate-600" };
 // Optional background highlight behind the agent NAME (like the model tags), text stays normal.
 const NAME_BG = { "red":"bg-rose-100", "gold":"bg-amber-100", "green":"bg-emerald-100", "blue":"bg-sky-100" };
-function fmtDuration(s){if(s==null)return "–";const d=Math.floor(s/86400),h=Math.floor(s%86400/3600),m=Math.floor(s%3600/60);
-  return d?`${d}d ${h}h`:h?`${h}h ${m}m`:`${m}m`;}
+function fmtDuration(s){if(s==null)return "–";const total=Math.floor(s),d=Math.floor(total/86400),h=Math.floor(total%86400/3600),m=Math.floor(total%3600/60),sec=total%60;
+  return d?`${d}d ${h}h ${m}m`:h?`${h}h ${m}m ${sec}s`:m?`${m}m ${sec}s`:`${sec}s`;}
 function fmtTime(u){return u?new Date(u*1000).toLocaleString():"";}
+function fmtRuntimeTime(value){const time=value&&new Date(value);return time&&!Number.isNaN(time.getTime())?time.toLocaleString("cs-CZ"):"nedostupné";}
+function fmtTokens(value){return typeof value==="number"&&Number.isFinite(value)&&value>=0?new Intl.NumberFormat("cs-CZ").format(value):"nedostupné";}
+function runtimeMeasurements(job){
+  // All values come directly from the safe runtime projection.  Do not infer a finish,
+  // duration, total, or token count from the task text or from other fields.
+  const tokens=job.total_tokens!=null?`celkem ${fmtTokens(job.total_tokens)}`:
+    (job.input_tokens!=null||job.output_tokens!=null?`vstup ${fmtTokens(job.input_tokens)}, výstup ${fmtTokens(job.output_tokens)}`:"nedostupné");
+  return `Začátek: ${fmtRuntimeTime(job.started_at)} · Konec: ${fmtRuntimeTime(job.finished_at)} · Délka: ${typeof job.elapsed_seconds==="number"&&Number.isFinite(job.elapsed_seconds)&&job.elapsed_seconds>=0?fmtDuration(job.elapsed_seconds):"nedostupné"} · Tokeny: ${tokens}`;
+}
 function fmtLat(ms){return ms==null?"–":(ms<1?"<1 ms":ms+" ms");}
 function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));}
 const q=(r,s)=>r.querySelector(s);
@@ -284,7 +293,7 @@ function renderRuntimeJobs(root,groups,history,available,meta={}){
   if(!available){box.innerHTML=`<p class="px-3 py-3 text-amber-700">Aktuální stav nelze ověřit. Poslední pozorování: ${esc(meta.observed_at||"žádné")} (${esc(meta.reason||"nedostupné")}). Uložená data nejsou důkazem běžící práce.</p>`;historyBox.innerHTML="";return;}
   const colours={completed:"bg-emerald-100 text-emerald-700",running:"bg-sky-100 text-sky-700",verifying:"bg-violet-100 text-violet-700",cancel_requested:"bg-amber-100 text-amber-700",received:"bg-amber-100 text-amber-700",needs_approval:"bg-amber-100 text-amber-700",failed:"bg-rose-100 text-rose-700",cancelled:"bg-slate-100 text-slate-600"};
   box.innerHTML=groups.map(g=>`<section class="border-b border-slate-100 last:border-0"><h3 class="px-3 py-2 text-sm font-semibold text-slate-700 bg-slate-50">${esc(g.project)}</h3>${g.roles.map(r=>`<div class="px-3 py-2 border-t border-slate-100"><div class="font-medium text-slate-700">${esc(r.label)}</div>${r.runs.length?r.runs.map(j=>`<div class="mt-1 text-xs text-slate-600"><span class="inline-block rounded px-1.5 py-0.5 font-medium ${colours[j.status]||colours.cancelled}">${esc(runtimeStatus(j.status))}</span> ${esc(j.label||"Aktivní běh")}<span class="text-slate-400"> · ${j.started_at?fmtDuration(Math.max(0,(Date.now()-Date.parse(j.started_at))/1000)):"čas neznámý"}</span></div>`).join(""):`<div class="text-xs text-slate-400 mt-0.5">Žádný aktivní běh</div>`}</div>`).join("")}</section>`).join("")||`<p class="px-3 py-3 text-slate-400">Zatím nejsou známé žádné role runtime.</p>`;
-  historyBox.innerHTML=history.length?history.map(j=>`<p class="px-3 py-2 border-b border-slate-100 last:border-0 text-xs"><span class="font-medium">${esc(j.role_label)}</span> · ${esc(j.project||"Bez projektu")} · ${esc(runtimeStatus(j.status))}${j.label?` · ${esc(j.label)}`:""}</p>`).join(""):`<p class="px-3 py-2 text-xs text-slate-400">Žádná nedávná historie.</p>`;
+  historyBox.innerHTML=history.length?history.map(j=>`<p class="px-3 py-2 border-b border-slate-100 last:border-0 text-xs"><span class="font-medium">${esc(j.role_label)}</span> · ${esc(j.project||"Bez projektu")} · ${esc(runtimeStatus(j.status))}${j.label?` · ${esc(j.label)}`:""}<br><span class="text-slate-500">${esc(runtimeMeasurements(j))}</span></p>`).join(""):`<p class="px-3 py-2 text-xs text-slate-400">Žádná nedávná historie.</p>`;
 }
 function runtimeStatus(status){return ({running:'běží',verifying:'ověřování',cancel_requested:'čeká na zrušení',completed:'dokončeno',received:'přijato',needs_approval:'čeká na schválení',failed:'selhalo',cancelled:'zrušeno'})[status]||'neznámý stav';}
 // Collapsible blocks. The first OPEN_BY_DEFAULT blocks (agents table + the first service cards)

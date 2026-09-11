@@ -43,6 +43,44 @@ def test_schema_v2_projects_jobs_and_configured_roles_are_safely_projected():
     assert 'PRIVATE' not in json.dumps(result)
 
 
+def test_runtime_measurements_are_allowlisted_without_task_payload():
+    body={
+        'schema_version':2, 'observed_at':datetime.now(timezone.utc).isoformat(),
+        'health':{'ready':True,'worker_alive':True}, 'jobs':[{
+            'task_id':'abc', 'status':'completed', 'started_at':'2026-09-11T10:00:00Z',
+            'finished_at':'2026-09-11T10:02:30Z', 'elapsed_seconds':150,
+            'input_tokens':1200, 'output_tokens':300, 'total_tokens':1500,
+            'goal':'PRIVATE', 'result':'PRIVATE', 'usage_detail':{'secret':'PRIVATE'},
+        }],
+    }
+    with patch.object(runtime_status,'build_opener') as opener:
+        opener.return_value.open.return_value=io.BytesIO(json.dumps(body).encode())
+        result=runtime_status.read(CFG)
+    job=result['jobs'][0]
+    assert {key:job[key] for key in ('started_at','finished_at','elapsed_seconds','input_tokens','output_tokens','total_tokens')} == {
+        'started_at':'2026-09-11T10:00:00Z', 'finished_at':'2026-09-11T10:02:30Z',
+        'elapsed_seconds':150, 'input_tokens':1200, 'output_tokens':300, 'total_tokens':1500,
+    }
+    assert 'PRIVATE' not in json.dumps(result)
+
+
+def test_invalid_measurements_are_withheld_instead_of_rendered_as_data():
+    body={
+        'schema_version':1, 'observed_at':datetime.now(timezone.utc).isoformat(),
+        'health':{'ready':True,'worker_alive':True}, 'jobs':[{
+            'task_id':'abc', 'status':'completed', 'started_at':42,
+            'finished_at':None, 'elapsed_seconds':-1, 'input_tokens':'PRIVATE',
+            'output_tokens':True, 'total_tokens':float('nan'),
+        }],
+    }
+    with patch.object(runtime_status,'build_opener') as opener:
+        opener.return_value.open.return_value=io.BytesIO(json.dumps(body).encode())
+        result=runtime_status.read(CFG)
+    job=result['jobs'][0]
+    assert all(job[field] is None for field in ('started_at','finished_at','elapsed_seconds','input_tokens','output_tokens','total_tokens'))
+    assert 'PRIVATE' not in json.dumps(result)
+
+
 def test_schema_v2_rejects_an_invalid_role_registry():
     body={'schema_version':2,'observed_at':datetime.now(timezone.utc).isoformat(),
           'health':{'ready':True,'worker_alive':True},'jobs':[],'roles':{'developer':'wrong shape'}}
