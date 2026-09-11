@@ -115,6 +115,29 @@ class RuntimeJobsFeed(unittest.TestCase):
         self.assertNotIn("result", jobs[0])
 
 
+class RuntimeRoleGroups(unittest.TestCase):
+    def test_groups_active_runs_by_project_and_uses_czech_role_labels(self):
+        groups, history = dashboard._runtime_groups([
+            {'project':'agentsmon','role':'developer','status':'running','label':'Oprava feedu'},
+            {'project':'agentsmon','role':'developer','status':'completed','label':'Starší práce'},
+            {'project':'web','role':'content-reviewer','status':'verifying'},
+        ], [{'role':'content-reviewer','project':'agentsmon'}])
+        agentsmon = next(group for group in groups if group['project']=='agentsmon')
+        developer = next(role for role in agentsmon['roles'] if role['label']=='Vývojář')
+        reviewer = next(role for role in agentsmon['roles'] if role['label']=='Kontrolor obsahu')
+        self.assertEqual([run['label'] for run in developer['runs']], ['Oprava feedu'])
+        self.assertEqual(reviewer['runs'], [])
+        self.assertEqual([run['label'] for run in history], ['Starší práce'])
+
+    def test_known_empty_roles_and_unknown_future_roles_are_safe(self):
+        groups, _ = dashboard._runtime_groups(
+            [{'project':'agentsmon','role':'future-role','status':'cancel_requested'}], [])
+        roles = next(group for group in groups if group['project']=='agentsmon')['roles']
+        self.assertIn('Vývojář', [role['label'] for role in roles])
+        unknown = next(role for role in roles if role['label']=='Neznámá role')
+        self.assertEqual(unknown['runs'][0]['status'], 'cancel_requested')
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
 

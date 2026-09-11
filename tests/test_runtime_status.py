@@ -26,6 +26,30 @@ def test_old_http200_is_stale():
         opener.return_value.open.return_value=io.BytesIO(json.dumps(body).encode())
         assert runtime_status.read(CFG)['reason']=='stale'
 
+
+def test_schema_v2_projects_jobs_and_configured_roles_are_safely_projected():
+    body={
+        'schema_version':2, 'observed_at':datetime.now(timezone.utc).isoformat(),
+        'health':{'ready':True,'worker_alive':True}, 'slots':{'active':1},
+        'roles':[{'id':'developer','project':'agentsmon','secret':'PRIVATE'}, 'content-reviewer'],
+        'jobs':[{'task_id':'abc','project':'agentsmon','role':'developer','status':'running','goal':'PRIVATE'}],
+    }
+    with patch.object(runtime_status,'build_opener') as opener:
+        opener.return_value.open.return_value=io.BytesIO(json.dumps(body).encode())
+        result=runtime_status.read(CFG)
+    assert result['available']
+    assert result['roles']==[{'role':'developer','project':'agentsmon'}, {'role':'content-reviewer','project':None}]
+    assert result['jobs'][0]['role']=='developer'
+    assert 'PRIVATE' not in json.dumps(result)
+
+
+def test_schema_v2_rejects_an_invalid_role_registry():
+    body={'schema_version':2,'observed_at':datetime.now(timezone.utc).isoformat(),
+          'health':{'ready':True,'worker_alive':True},'jobs':[],'roles':{'developer':'wrong shape'}}
+    with patch.object(runtime_status,'build_opener') as opener:
+        opener.return_value.open.return_value=io.BytesIO(json.dumps(body).encode())
+        assert runtime_status.read(CFG)['reason']=='source_unavailable'
+
 def test_live_process_with_failed_http_is_degraded():
     with patch.object(detect,'_run',return_value=Mock(returncode=0)),patch.object(detect,'_http_ok',return_value=False):
         value=detect.daemon_status([{'name':'runtime','pattern':'runtime','health_url':'http://127.0.0.1/ready'}])[0]

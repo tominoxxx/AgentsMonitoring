@@ -91,18 +91,16 @@ PAGE = r"""<!DOCTYPE html><html lang="en"><head>
   <section class="mb-6" data-svc="runtime-jobs">
     <div class="svc-head flex items-center gap-2.5 mb-3 rounded-lg border px-3 py-2 bg-white border-slate-200">
       <span class="svc-dot h-3 w-3 rounded-full bg-slate-300 shrink-0"></span>
-      <h2 class="text-base font-semibold">Tracked Runtime Jobs</h2>
+      <h2 class="text-base font-semibold">Runtime</h2>
       <span class="runtime-count ml-auto text-sm font-medium text-slate-400">loading…</span>
       <span class="svc-chev text-slate-400 text-xs ml-2 select-none" title="collapse / expand">▾</span>
     </div>
-    <div class="svc-body rounded-lg border border-slate-200 bg-white overflow-x-auto">
-      <table class="w-full text-sm"><thead><tr class="text-[11px] uppercase tracking-wide text-slate-400 border-b border-slate-100">
-        <th class="text-left font-medium px-2 py-2">Role / Project</th>
-        <th class="text-left font-medium px-2 py-2">Profile</th>
-        <th class="text-left font-medium px-2 py-2">Model</th>
-        <th class="text-left font-medium px-2 py-2">Duration</th>
-        <th class="text-left font-medium px-2 py-2">Status</th>
-      </tr></thead><tbody id="runtime-rows"><tr><td colspan="5" class="px-3 py-3 text-slate-400">loading…</td></tr></tbody></table>
+    <div class="svc-body">
+      <div id="runtime-groups" class="rounded-lg border border-slate-200 bg-white"><p class="px-3 py-3 text-slate-400">Načítání…</p></div>
+      <details class="mt-3 text-sm text-slate-600">
+        <summary class="cursor-pointer text-slate-500">Nedávná historie (není aktuální běh)</summary>
+        <div id="runtime-history" class="mt-2 rounded-lg border border-slate-200 bg-white"></div>
+      </details>
     </div>
   </section>
 
@@ -273,26 +271,22 @@ function renderAgents(root, agents){
     tb.appendChild(tr);
   });
 }
-function renderRuntimeJobs(root,jobs,available,meta={}){
-  const tb=document.getElementById("runtime-rows"), running=(meta.slots && meta.slots.active!=null)?meta.slots.active:jobs.filter(j=>["running","verifying","cancel_requested"].includes(j.status)).length;
+function renderRuntimeJobs(root,groups,history,available,meta={}){
+  const box=document.getElementById("runtime-groups"), historyBox=document.getElementById("runtime-history"), running=(meta.slots && meta.slots.active!=null)?meta.slots.active:groups.reduce((n,g)=>n+g.roles.reduce((m,r)=>m+r.runs.length,0),0);
   const workflowBox=document.getElementById('runtime-workflows');
-  workflowBox.innerHTML=!available?'Workflow decisions cannot be verified.':
-    (meta.workflows||[]).map(w=>`<p><b>${esc(w.workflow_id)}</b> · ${esc(w.project||'—')}: ${esc(w.status)}${w.stage==null?'':` · stage ${esc(w.stage)}`}<br>${esc(w.waiting_reason||'')}</p>`).join('')+
-    (meta.external_runs||[]).map(r=>`<p>Externally reported (not runtime-owned): ${esc(r.run_id)} · ${esc((r.metadata||{}).role||'—')} · ${esc((r.metadata||{}).project||'—')} · ${esc((r.metadata||{}).status||'unknown')} · ${esc((r.metadata||{}).runtime||'—')} · actual model ${esc((r.metadata||{}).actual_model||'unverified')}; observed ${esc(r.updated_at||'unknown')}</p>`).join('');
+  workflowBox.innerHTML=!available?'Rozhodnutí workflow nelze ověřit.':
+    (meta.workflows||[]).map(w=>`<p>${esc(w.project||'Bez projektu')}: ${esc(runtimeStatus(w.status))}${w.stage==null?'':` · fáze ${esc(w.stage)}`}<br>${esc(w.waiting_reason||'')}</p>`).join('')+
+    (meta.external_runs||[]).map(r=>`<p>Externě hlášený běh (nevlastní ho runtime): ${esc((r.metadata||{}).project||'Bez projektu')} · ${esc(runtimeStatus((r.metadata||{}).status))} · ${esc((r.metadata||{}).runtime||'—')} · ověřený model ${esc((r.metadata||{}).actual_model||'není ověřen')}; pozorováno ${esc(r.updated_at||'neznámo')}</p>`).join('');
   q(root,".svc-dot").className="svc-dot h-3 w-3 rounded-full shrink-0 "+(!available?"bg-amber-500":running?"bg-sky-500":"bg-emerald-500");
   const count=q(root,".runtime-count");
-  count.textContent=!available?(meta.stale?"runtime unavailable":"runtime degraded"):running?`${running} running`:`${jobs.length} recent`;
+  count.textContent=!available?(meta.stale?"runtime nedostupný":"runtime omezený"):running?`${running} aktivní běh${running===1?"":"y"}`:"žádný aktivní běh";
   count.className="runtime-count ml-auto text-sm font-medium "+(!available?"text-amber-700":running?"text-sky-600":"text-emerald-600");
-  if(!available){tb.innerHTML=`<tr><td colspan="5" class="px-3 py-3 text-amber-700">State cannot be verified. Last observation: ${esc(meta.observed_at||"none")} (${esc(meta.reason||"unavailable")}). Cached work is not evidence of current execution.</td></tr>`;return;}
-  if(!jobs.length){tb.innerHTML=`<tr><td colspan="5" class="px-3 py-3 text-slate-400">No runtime jobs yet.</td></tr>`;return;}
-  const colours={completed:"bg-emerald-100 text-emerald-700",running:"bg-sky-100 text-sky-700",received:"bg-amber-100 text-amber-700",needs_approval:"bg-amber-100 text-amber-700",failed:"bg-rose-100 text-rose-700",cancelled:"bg-slate-100 text-slate-600"};
-  tb.innerHTML=jobs.map(j=>`<tr class="border-b border-slate-100 last:border-0">`+
-    `<td class="px-2 py-1.5"><div class="font-medium text-slate-700">${esc(j.role)}</div><div class="text-[11px] text-slate-400">${esc(j.project||"—")} · ${esc(j.task_id)}<br>${esc(j.label||"")}</div></td>`+
-    `<td class="px-2 py-1.5 text-xs text-slate-600 whitespace-nowrap">${esc(j.profile||"auto-select")}</td>`+
-    `<td class="px-2 py-1.5 text-xs text-slate-600 whitespace-nowrap">requested: ${esc(j.requested_model||"unknown")}<br>actual: ${esc(j.actual_model||"unverified")}<br>${esc(j.runtime||"")}</td>`+
-    `<td class="px-2 py-1.5 text-xs text-slate-500 whitespace-nowrap">${j.started_at?fmtDuration(Math.max(0,(Date.now()-Date.parse(j.started_at))/1000)):"–"}<br>activity: ${esc(j.last_activity_at||"unverified")}<br>attempt: ${esc(j.attempt_id||"—")}</td>`+
-    `<td class="px-2 py-1.5 whitespace-nowrap"><span class="inline-block rounded px-1.5 py-0.5 text-[11px] font-medium ${colours[j.status]||colours.cancelled}">${esc(j.status)}</span><br>${esc(j.waiting_reason||"")}<br>${esc(j.last_milestone||"")}</td></tr>`).join("");
+  if(!available){box.innerHTML=`<p class="px-3 py-3 text-amber-700">Aktuální stav nelze ověřit. Poslední pozorování: ${esc(meta.observed_at||"žádné")} (${esc(meta.reason||"nedostupné")}). Uložená data nejsou důkazem běžící práce.</p>`;historyBox.innerHTML="";return;}
+  const colours={completed:"bg-emerald-100 text-emerald-700",running:"bg-sky-100 text-sky-700",verifying:"bg-violet-100 text-violet-700",cancel_requested:"bg-amber-100 text-amber-700",received:"bg-amber-100 text-amber-700",needs_approval:"bg-amber-100 text-amber-700",failed:"bg-rose-100 text-rose-700",cancelled:"bg-slate-100 text-slate-600"};
+  box.innerHTML=groups.map(g=>`<section class="border-b border-slate-100 last:border-0"><h3 class="px-3 py-2 text-sm font-semibold text-slate-700 bg-slate-50">${esc(g.project)}</h3>${g.roles.map(r=>`<div class="px-3 py-2 border-t border-slate-100"><div class="font-medium text-slate-700">${esc(r.label)}</div>${r.runs.length?r.runs.map(j=>`<div class="mt-1 text-xs text-slate-600"><span class="inline-block rounded px-1.5 py-0.5 font-medium ${colours[j.status]||colours.cancelled}">${esc(runtimeStatus(j.status))}</span> ${esc(j.label||"Aktivní běh")}<span class="text-slate-400"> · ${j.started_at?fmtDuration(Math.max(0,(Date.now()-Date.parse(j.started_at))/1000)):"čas neznámý"}</span></div>`).join(""):`<div class="text-xs text-slate-400 mt-0.5">Žádný aktivní běh</div>`}</div>`).join("")}</section>`).join("")||`<p class="px-3 py-3 text-slate-400">Zatím nejsou známé žádné role runtime.</p>`;
+  historyBox.innerHTML=history.length?history.map(j=>`<p class="px-3 py-2 border-b border-slate-100 last:border-0 text-xs"><span class="font-medium">${esc(j.role_label)}</span> · ${esc(j.project||"Bez projektu")} · ${esc(runtimeStatus(j.status))}${j.label?` · ${esc(j.label)}`:""}</p>`).join(""):`<p class="px-3 py-2 text-xs text-slate-400">Žádná nedávná historie.</p>`;
 }
+function runtimeStatus(status){return ({running:'běží',verifying:'ověřování',cancel_requested:'čeká na zrušení',completed:'dokončeno',received:'přijato',needs_approval:'čeká na schválení',failed:'selhalo',cancelled:'zrušeno'})[status]||'neznámý stav';}
 // Collapsible blocks. The first OPEN_BY_DEFAULT blocks (agents table + the first service cards)
 // start expanded, the rest fold to their header line; a click on any header toggles it and the
 // choice is remembered per block in localStorage (a long list of modules stays scannable).
@@ -323,7 +317,7 @@ async function refresh(){
     document.getElementById('runtime-bridge-health').textContent=bridge.available?
       `Master event delivery: ${bridge.runtime_available?'connected':'runtime unavailable'}; uncertain deliveries: ${bridge.uncertain_deliveries||0}; pending events: ${bridge.pending_events||0}; last runtime observation: ${bridge.last_event_poll_at||'none'}`:
       `Master event delivery cannot be verified (${bridge.reason||'unavailable'}). Last bridge observation: ${bridge.observed_at||'none'}`;
-    renderRuntimeJobs(runtimeRoot,d.runtime_jobs||[],!!d.runtime_jobs_available,d.runtime_status||{}); initCollapse(runtimeRoot,"runtime-jobs",1);
+    renderRuntimeJobs(runtimeRoot,d.runtime_groups||[],d.runtime_history||[],!!d.runtime_jobs_available,d.runtime_status||{}); initCollapse(runtimeRoot,"runtime-jobs",1);
     const box=document.getElementById("services"); const tpl=document.getElementById("svc-tpl");
     if(box.childElementCount!==d.services.length){
       box.innerHTML=""; d.services.forEach(()=>box.appendChild(tpl.content.cloneNode(true)));
@@ -461,6 +455,50 @@ def _runtime_jobs_state(cfg: dict) -> tuple[list[dict], bool]:
     return data['jobs'], data['available']
 
 
+_ACTIVE_RUNTIME_STATUSES = frozenset({'running', 'verifying', 'cancel_requested'})
+
+
+def _role_label(role: object) -> str:
+    """Return a Czech display name without exposing an unknown runtime identifier in the UI."""
+    from .runtime_status import ROLE_LABELS
+    return ROLE_LABELS.get(role, 'Neznámá role')
+
+
+def _runtime_groups(jobs: list[dict], roles: list[dict]) -> tuple[list[dict], list[dict]]:
+    """Build the friendly runtime view: project → role → active runs, plus secondary history."""
+    from .runtime_status import ROLE_LABELS
+    projects = {j.get('project') for j in jobs if isinstance(j.get('project'), str) and j.get('project')}
+    projects.update(r.get('project') for r in roles if isinstance(r.get('project'), str) and r.get('project'))
+    if not projects:
+        projects = {'Bez projektu'}
+    by_project: dict[str, dict[str, list[dict]]] = {project: {} for project in projects}
+    # Context OS's known roles stay visible for every observed project. The runtime registry can
+    # add future roles; a future identifier gets a safe generic label instead of breaking render.
+    for project in projects:
+        by_project[project] = {role: [] for role in ROLE_LABELS}
+    for record in roles:
+        role, project = record.get('role'), record.get('project') or 'Bez projektu'
+        if isinstance(role, str) and role:
+            by_project.setdefault(project, {}).setdefault(role, [])
+    history = []
+    for job in jobs:
+        role = job.get('role') if isinstance(job.get('role'), str) and job.get('role') else '__unknown__'
+        project = job.get('project') if isinstance(job.get('project'), str) and job.get('project') else 'Bez projektu'
+        by_project.setdefault(project, {known: [] for known in ROLE_LABELS}).setdefault(role, [])
+        if job.get('status') in _ACTIVE_RUNTIME_STATUSES:
+            by_project[project][role].append(job)
+        else:
+            history.append({**job, 'role_label': _role_label(role)})
+    groups = [
+        {'project': project, 'roles': [
+            {'label': _role_label(role), 'runs': runs}
+            for role, runs in sorted(role_map.items(), key=lambda item: (_role_label(item[0]), item[0]))
+        ]}
+        for project, role_map in sorted(by_project.items())
+    ]
+    return groups, history
+
+
 def _set_enabled(name: str, enabled: bool) -> None:
     """Persist enabled=true/false on the named agent/daemon in the RAW config file (so keepalive
     stops reviving a stopped agent). Targeted edit — preserves the rest of the user's file."""
@@ -531,10 +569,13 @@ def _state() -> bytes:
     from .runtime_status import read as read_runtime_status, bridge_health
     runtime_status = read_runtime_status(cfg)
     runtime_jobs, runtime_jobs_available = runtime_status["jobs"], runtime_status["available"]
+    runtime_groups, runtime_history = _runtime_groups(runtime_jobs, runtime_status.get('roles', []))
     data = {
         "time": int(time.time()),
         "agents": agents,
         "runtime_jobs": runtime_jobs,
+        "runtime_groups": runtime_groups,
+        "runtime_history": runtime_history,
         "runtime_jobs_available": runtime_jobs_available,
         "runtime_status": {k:v for k,v in runtime_status.items() if k != "jobs"},
         "runtime_bridge": bridge_health(cfg),
