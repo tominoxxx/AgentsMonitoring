@@ -141,10 +141,11 @@ class RuntimeRoleGroups(unittest.TestCase):
         _, history = dashboard._runtime_groups([{
             'project':'agentsmon', 'role':'developer', 'status':'completed',
             'started_at':'2026-09-11T10:00:00Z', 'finished_at':'2026-09-11T10:02:30Z',
-            'elapsed_seconds':150, 'total_tokens':1500,
+            'duration_seconds':150, 'token_usage':{'total_tokens':1500},
         }, {'project':'agentsmon', 'role':'developer', 'status':'failed'}], [])
-        self.assertEqual(history[0]['total_tokens'], 1500)
-        self.assertNotIn('total_tokens', history[1])
+        self.assertEqual(history[0]['duration_seconds'], 150)
+        self.assertEqual(history[0]['token_usage'], {'total_tokens':1500})
+        self.assertNotIn('token_usage', history[1])
         self.assertIn('Začátek:', dashboard.PAGE)
         self.assertIn('Konec:', dashboard.PAGE)
         self.assertIn('Délka:', dashboard.PAGE)

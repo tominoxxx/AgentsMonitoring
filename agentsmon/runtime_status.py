@@ -10,9 +10,12 @@ from datetime import datetime,timezone
 # explicitly listed: this feed is intentionally not a mirror of the task record, whose
 # payload may contain private instructions or results.  In particular, the dashboard must
 # never try to estimate tokens from either of those payloads.
-FIELDS={'task_id','workflow_id','project','label','role','profile','runtime','requested_model','actual_model','status','attempt_id','instance_id','started_at','finished_at','elapsed_seconds','input_tokens','output_tokens','total_tokens','last_activity_at','supervisor_heartbeat_at','last_milestone','waiting_reason','updated_at'}
+FIELDS={'task_id','workflow_id','project','label','role','profile','runtime','requested_model','actual_model','status','attempt_id','instance_id','started_at','finished_at','duration_seconds','token_usage','last_activity_at','supervisor_heartbeat_at','last_milestone','waiting_reason','updated_at'}
 WORKFLOW_FIELDS={'workflow_id','status','project','stage','updated_at','waiting_reason'}
 EXTERNAL_FIELDS={'run_id','project','label','role','profile','runtime','actual_model','status'}
+# Token usage is deliberately a small, typed sub-projection.  It is not safe to pass through
+# provider-specific usage metadata because that could grow into a task/result payload.
+TOKEN_USAGE_FIELDS=frozenset({'input_tokens','output_tokens','total_tokens'})
 # These are Context OS role identifiers, deliberately kept separate from runtime/profile names.
 # A stable local list means an idle role does not disappear simply because it has no job today.
 ROLE_LABELS={
@@ -41,10 +44,18 @@ def _safe_job(job: dict) -> dict:
     for field in ('started_at','finished_at'):
         if not isinstance(projected[field],str):
             projected[field]=None
-    for field in ('elapsed_seconds','input_tokens','output_tokens','total_tokens'):
-        value=projected[field]
-        if isinstance(value,bool) or not isinstance(value,(int,float)) or not math.isfinite(value) or value < 0:
-            projected[field]=None
+    value=projected['duration_seconds']
+    if isinstance(value,bool) or not isinstance(value,(int,float)) or not math.isfinite(value) or value < 0:
+        projected['duration_seconds']=None
+    usage=projected['token_usage']
+    if not isinstance(usage,dict):
+        projected['token_usage']=None
+    else:
+        # Token counters are counters, not estimates: only explicit, non-negative integers
+        # from the runtime are retained.  In particular, bool is an int subclass in Python.
+        counters={field:value for field in TOKEN_USAGE_FIELDS
+                  if type(value:=usage.get(field)) is int and value >= 0}
+        projected['token_usage']=counters or None
     return projected
 
 def read(cfg):

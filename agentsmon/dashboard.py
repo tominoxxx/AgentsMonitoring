@@ -172,13 +172,14 @@ function fmtDuration(s){if(s==null)return "–";const total=Math.floor(s),d=Math
   return d?`${d}d ${h}h ${m}m`:h?`${h}h ${m}m ${sec}s`:m?`${m}m ${sec}s`:`${sec}s`;}
 function fmtTime(u){return u?new Date(u*1000).toLocaleString():"";}
 function fmtRuntimeTime(value){const time=value&&new Date(value);return time&&!Number.isNaN(time.getTime())?time.toLocaleString("cs-CZ"):"nedostupné";}
-function fmtTokens(value){return typeof value==="number"&&Number.isFinite(value)&&value>=0?new Intl.NumberFormat("cs-CZ").format(value):"nedostupné";}
+function fmtTokens(value){return Number.isInteger(value)&&value>=0?new Intl.NumberFormat("cs-CZ").format(value):"nedostupné";}
 function runtimeMeasurements(job){
   // All values come directly from the safe runtime projection.  Do not infer a finish,
   // duration, total, or token count from the task text or from other fields.
-  const tokens=job.total_tokens!=null?`celkem ${fmtTokens(job.total_tokens)}`:
-    (job.input_tokens!=null||job.output_tokens!=null?`vstup ${fmtTokens(job.input_tokens)}, výstup ${fmtTokens(job.output_tokens)}`:"nedostupné");
-  return `Začátek: ${fmtRuntimeTime(job.started_at)} · Konec: ${fmtRuntimeTime(job.finished_at)} · Délka: ${typeof job.elapsed_seconds==="number"&&Number.isFinite(job.elapsed_seconds)&&job.elapsed_seconds>=0?fmtDuration(job.elapsed_seconds):"nedostupné"} · Tokeny: ${tokens}`;
+  const usage=job.token_usage;
+  const tokens=usage&&Number.isInteger(usage.total_tokens)&&usage.total_tokens>=0?`celkem ${fmtTokens(usage.total_tokens)}`:
+    (usage&&(Number.isInteger(usage.input_tokens)||Number.isInteger(usage.output_tokens))?`vstup ${fmtTokens(usage.input_tokens)}, výstup ${fmtTokens(usage.output_tokens)}`:"nedostupné");
+  return `Začátek: ${fmtRuntimeTime(job.started_at)} · Konec: ${fmtRuntimeTime(job.finished_at)} · Délka: ${typeof job.duration_seconds==="number"&&Number.isFinite(job.duration_seconds)&&job.duration_seconds>=0?fmtDuration(job.duration_seconds):"nedostupné"} · Tokeny: ${tokens}`;
 }
 function fmtLat(ms){return ms==null?"–":(ms<1?"<1 ms":ms+" ms");}
 function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));}
