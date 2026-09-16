@@ -94,10 +94,38 @@ def _alive(name: str, match_kw: str, sessions: dict, children: dict, procs: dict
     return True, any(match_kw in procs.get(p, "") for p in tree)
 
 
+def _resolve_restart(agent: dict, cwd: str) -> str:
+    """Expand ``{codex_session}`` in a restart command to the session that actually exists now.
+
+    Pinning a rollout id into the config is a trap with a long fuse: the command keeps
+    working until that rollout is gone, and then keepalive "restarts" the agent into a
+    broken resume forever. Because the process does come up, a liveness-only supervisor
+    reports success every single pass — this is the same blind spot agentsmon.health
+    exists to close, so it must not be re-opened by the config.
+
+    When nothing can be resolved, ``restart_fallback`` (a command that starts fresh
+    rather than resuming) is used instead of guessing.
+    """
+    cmd = agent.get("restart", "")
+    if "{codex_session}" not in cmd:
+        return cmd
+    sid = None
+    try:
+        sid = detect._codex_session_for_cwd(cwd)
+    except Exception:
+        sid = None
+    if sid:
+        return cmd.replace("{codex_session}", sid)
+    fallback = agent.get("restart_fallback", "")
+    _log(f"agent '{agent.get('name')}': no Codex rollout for {cwd} → "
+         f"{'starting fresh' if fallback else 'no usable restart command'}")
+    return fallback
+
+
 def _start(agent: dict, tmux_bin: str, recreate: bool = False) -> None:
     name = agent["name"]
     cwd = os.path.expanduser(agent.get("cwd") or str(Path.home()))
-    cmd = agent.get("restart", "")
+    cmd = _resolve_restart(agent, cwd)
     if recreate:
         # The session survives but the agent won't relaunch into it (the pane is stuck in a
         # half-dead state). Kill it so it's recreated clean instead of send-keys'ing into the mess.

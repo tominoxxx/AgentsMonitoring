@@ -27,9 +27,43 @@ from urllib.request import urlopen
 from . import config, db, detect, keepalive, probe
 
 
-def password_hash(password: str) -> str:
-    """Hash a dashboard password for storage (we never keep the plaintext in config)."""
-    return hashlib.sha256(password.encode("utf-8")).hexdigest()
+#: Cost parameters for new password hashes. scrypt at n=2**14 costs ~16 MB and a few tens of
+#: milliseconds per verification — unnoticeable on a login, ruinous for an offline guessing run.
+_SCRYPT = {"n": 2 ** 14, "r": 8, "p": 1, "dklen": 32}
+_SCRYPT_PREFIX = "scrypt$"
+
+
+def password_hash(password: str, salt: bytes | None = None) -> str:
+    """Hash a dashboard password for storage (we never keep the plaintext in config).
+
+    This was a bare unsalted SHA-256, which is a single fast hash of a human-chosen
+    password: anyone who reads config.json — a backup, a stray `cat`, a shared snapshot —
+    recovers the password offline in seconds against a wordlist. Salted scrypt makes the
+    same guess cost memory and time, and the salt makes precomputation useless.
+
+    Existing unsalted hashes keep verifying (see :func:`password_matches`) so an upgrade
+    never locks anyone out of their own dashboard; they are re-hashed on the next
+    `agentsmon wizard` run.
+    """
+    salt = salt if salt is not None else os.urandom(16)
+    digest = hashlib.scrypt(password.encode("utf-8"), salt=salt, **_SCRYPT)
+    return _SCRYPT_PREFIX + salt.hex() + "$" + digest.hex()
+
+
+def password_matches(password: str, stored: str) -> bool:
+    """Verify against either hash format, in constant time for the comparison itself."""
+    stored = stored or ""
+    if stored.startswith(_SCRYPT_PREFIX):
+        try:
+            _, salt_hex, digest_hex = stored.split("$", 2)
+            salt = bytes.fromhex(salt_hex)
+        except (ValueError, TypeError):
+            return False
+        candidate = hashlib.scrypt(password.encode("utf-8"), salt=salt, **_SCRYPT).hex()
+        return hmac.compare_digest(candidate, digest_hex)
+    # Legacy unsalted SHA-256. Still accepted so an upgrade is not a lockout.
+    legacy = hashlib.sha256(password.encode("utf-8")).hexdigest()
+    return hmac.compare_digest(legacy, stored)
 
 
 def _action_allowed(headers) -> bool:
@@ -51,7 +85,7 @@ def _auth_ok(header: str | None, user: str, pwhash: str) -> bool:
     except Exception:
         return False
     u, _, pw = raw.partition(":")
-    return hmac.compare_digest(u, user) and hmac.compare_digest(password_hash(pw), pwhash)
+    return hmac.compare_digest(u, user) and password_matches(pw, pwhash)
 
 
 PAGE = r"""<!DOCTYPE html><html lang="en"><head>
