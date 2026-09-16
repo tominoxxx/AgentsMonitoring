@@ -16,7 +16,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from . import config, detect, health, notify
+from . import config, detect, failover, health, notify
 
 
 def _attempts_path() -> Path:
@@ -199,6 +199,14 @@ def tick(cfg: dict) -> int:
     _save_attempts(attempts)
     if watch_health:
         _report_health(cfg, verdicts)
+        # Routing runs off the same verdicts, after they have been reported: the user should
+        # learn WHY the bot changed hands before being told that it did.
+        try:
+            for notice in failover.apply(cfg, verdicts, tmux_bin):
+                _log(notice.replace("\n", " | "))
+                notify.send(cfg, notice)
+        except Exception as exc:          # routing must never break supervision
+            _log(f"failover pass failed: {type(exc).__name__}: {exc}")
     return restarts
 
 
