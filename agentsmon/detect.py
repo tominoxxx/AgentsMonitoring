@@ -192,16 +192,48 @@ def _session_cwd(name: str) -> str | None:
     return r.stdout.strip() if (r and r.returncode == 0 and r.stdout.strip()) else None
 
 
+#: A model id, not an arbitrary string that happens to sit under a "model" key somewhere in a
+#: tool result. Ids are short, lower-case-ish and have no spaces.
+_MODEL_ID = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._/-]{1,48}\Z")
+
+
 def _rollout_model(path: str) -> str | None:
-    """The model a Codex session actually ran, from its rollout (turn_context records it even
-    when ~/.codex/config.toml doesn't set one). Reads only the head of the file."""
+    """The model a Codex session is actually running, from the TAIL of its rollout.
+
+    This used to read only the first 60 lines — the model the session was *launched* with.
+    Codex can be switched at runtime with ``/model`` exactly like Claude Code can, and a
+    long-lived session then reports an id that is days stale: on 2026-09-16 the Master
+    session had been running gpt-5.6-terra for a day while its rollout head still said
+    gpt-6-astra, so the dashboard showed a model nobody was using. The Claude path already
+    read its transcript tail for this reason; this is the same fix on the Codex side.
+
+    The head stays as a fallback: a young session records its turn_context near the start
+    and may have nothing model-shaped in the last chunk yet.
+    """
+    def _latest(text: str) -> str | None:
+        # Exact "model" key, not model_provider; newest first, first plausible id wins.
+        for found in reversed(re.findall(r'"model"\s*:\s*"([^"]+)"', text)):
+            if _MODEL_ID.fullmatch(found):
+                return _pretty_model(found)
+        return None
+
+    try:
+        size = os.path.getsize(path)
+        with open(path, "rb") as fh:
+            if size > 262144:
+                fh.seek(size - 262144)
+            tail = fh.read().decode("utf-8", "ignore")
+    except OSError:
+        return None
+    model = _latest(tail)
+    if model:
+        return model
     try:
         with open(path, encoding="utf-8") as fh:
             head = "".join(fh.readline() for _ in range(60))
     except OSError:
         return None
-    found = re.findall(r'"model"\s*:\s*"([^"]+)"', head)   # exact "model" key, not model_provider
-    return _pretty_model(found[-1]) if found else None
+    return _latest(head)
 
 
 def _codex_info_for_cwd(cwd: str) -> tuple[str | None, str | None]:
@@ -527,16 +559,23 @@ def _antigravity_info_for_cwd(cwd: str) -> tuple[str | None, str | None]:
 def _classify(cmds: list[str], extra_matches: list[tuple]) -> tuple[str, str, str | None]:
     """Given the command lines in a session's process tree, return (kind, label, session_id).
     Built-in agents are matched FIRST so we get the real kind (and its maker colour); the
-    user-supplied matches are only a fallback for agents we don't recognise out of the box."""
-    for cmd in cmds:
-        for kind, label, pat in KNOWN_AGENTS:
-            if pat.search(cmd):
-                sid = UUID_RE.search(cmd)
-                return kind, label, (sid.group(0) if sid else None)
-        for kind, label, pat in extra_matches:
-            if pat.search(cmd):
-                sid = UUID_RE.search(cmd)
-                return kind, label, (sid.group(0) if sid else None)
+    user-supplied matches are only a fallback for agents we don't recognise out of the box.
+
+    "First" means across the whole process tree, not within each command line. The loop used
+    to run both tables per command, so a *later* command matching a built-in lost to an
+    *earlier* one matching a config keyword. That is how the Master session came out as kind
+    "Alfred - Master" instead of "codex": its tree lists the helper binary
+    ``…/bin/codex-code-mode-host`` before the real ``codex`` process, the built-in pattern
+    rightly skips the helper, and the config's bare substring "codex" caught it. Losing the
+    kind also lost everything keyed to it — the model was never resolved, so the row showed a
+    static config label while the agent had silently moved to another model.
+    """
+    for table in (KNOWN_AGENTS, extra_matches):
+        for cmd in cmds:
+            for kind, label, pat in table:
+                if pat.search(cmd):
+                    sid = UUID_RE.search(cmd)
+                    return kind, label, (sid.group(0) if sid else None)
     return "shell", "shell (idle)", None
 
 
@@ -824,11 +863,9 @@ def daemon_status(daemons: list[dict]) -> list[dict]:
         url = d.get("health_url")
         if url:
             entry["http_ok"] = _http_ok(url)
-            # Up if EITHER signal is positive. Health endpoint is primary, but the process match
-            # is a valid fallback: a new daemon version can move/rename its /health endpoint while
-            # the process keeps running fine (e.g. Hermes still answering on Telegram). Requiring
-            # http alone then falsely marks a live daemon "down" and triggers a needless restart.
-            entry["up"] = entry["http_ok"] or proc_up
+            entry["up"] = entry["http_ok"]
+            entry["ready"] = entry["http_ok"]
+            entry["degraded"] = proc_up and not entry["http_ok"]
         else:
             entry["up"] = proc_up
         out.append(entry)

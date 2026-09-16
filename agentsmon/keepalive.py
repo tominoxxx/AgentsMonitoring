@@ -16,7 +16,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from . import config, detect
+from . import config, detect, health, notify
 
 
 def _attempts_path() -> Path:
@@ -120,6 +120,17 @@ def tick(cfg: dict) -> int:
     procs, children = detect._proc_table()
     restarts = 0
     attempts = _load_attempts()
+    # A live agent still has to be able to take work; see agentsmon.health for why liveness
+    # alone is the wrong question. Labels come from the same discovery the dashboard uses, so
+    # an expected-model check compares against exactly what the UI shows.
+    watch_health = cfg.get("health", {}).get("enabled", True)
+    labels: dict = {}
+    if watch_health:
+        try:
+            labels = {a["name"]: a.get("label") for a in detect.discover_agents(config.agent_matches(cfg))}
+        except Exception:                     # discovery must never block supervision
+            labels = {}
+    verdicts: list[dict] = []
     for a in cfg.get("agents", []):
         if not a.get("enabled", True):
             continue
@@ -127,6 +138,8 @@ def tick(cfg: dict) -> int:
         exists, alive = _alive(name, a.get("match", ""), sessions, children, procs)
         if alive:
             attempts.pop(name, None)          # recovered → clear the failure counter
+            if watch_health:
+                verdicts.append(health.check(a, tmux_bin, label=labels.get(name)))
             continue
         n = attempts.get(name, 0) + 1
         attempts[name] = n
@@ -138,16 +151,42 @@ def tick(cfg: dict) -> int:
              f"{'recreating session' if recreate else 'restarting'} (attempt {n})")
         _start(a, tmux_bin, recreate=recreate)
         restarts += 1
-    _save_attempts(attempts)
     for d in detect.daemon_status(cfg.get("daemons", [])):
         spec = next((x for x in cfg.get("daemons", []) if x.get("name") == d["name"]), {})
         if not spec.get("enabled", True):
             continue                       # explicitly stopped from the dashboard — don't revive it
-        if not d["up"] and spec.get("restart"):
+        key = 'daemon:' + d['name']
+        if d['up']:
+            attempts.pop(key,None)
+            continue
+        attempts[key] = attempts.get(key,0) + 1
+        threshold = max(1,int(spec.get('failure_threshold',3)))
+        # Consecutive failed observations; exponential number of passes between retries.
+        count = attempts[key]
+        retry_due = count >= threshold and (count // threshold) & ((count // threshold)-1) == 0 and count % threshold == 0
+        if retry_due and spec.get("restart"):
             _log(f"daemon '{d['name']}' down → restart")
             subprocess.run(spec["restart"], shell=True, capture_output=True, timeout=30)
             restarts += 1
+    _save_attempts(attempts)
+    if watch_health:
+        _report_health(cfg, verdicts)
     return restarts
+
+
+def _report_health(cfg: dict, verdicts: list[dict]) -> None:
+    """Log and announce health *edges* only, then persist the current verdicts.
+
+    A degraded agent is deliberately not restarted. Bouncing a session that is refusing work
+    because of a provider quota loses its context and fixes nothing — the supervisor's job
+    here is to say so, not to act.
+    """
+    previous = health.load_state()
+    for kind, verdict in health.transitions(previous, verdicts):
+        line = health.describe(kind, verdict)
+        _log(line.replace("\n", " | "))
+        notify.send(cfg, line)
+    health.save_state({v["name"]: v for v in verdicts})
 
 
 def run(loop: bool = False) -> int:

@@ -98,22 +98,59 @@ class RuntimeJobsFeed(unittest.TestCase):
         }), ([], False))
 
     def test_only_safe_fields_are_proxied(self):
-        response = io.BytesIO(json.dumps([{
-            "task_id": "abc",
-            "status": "completed",
-            "role": "seo-analyst",
-            "profile": "claude-seo-analyst",
-            "goal": "must stay private",
-            "result": "must stay private",
-        }]).encode())
-        with patch.object(dashboard, "urlopen", return_value=response):
+        from datetime import datetime, timezone
+        from agentsmon import runtime_status
+        response = io.BytesIO(json.dumps({'health':{'ready':True,'worker_alive':True},'schema_version':1,'observed_at':datetime.now(timezone.utc).isoformat(),'slots':{},'jobs':[{
+            'task_id':'abc','status':'completed','role':'seo-analyst',
+            'profile':'claude-seo-analyst','goal':'must stay private','result':'must stay private'
+        }]}).encode())
+        with patch.object(runtime_status, 'build_opener') as opener:
+            opener.return_value.open.return_value=response
             jobs, available = dashboard._runtime_jobs_state({
-                "dashboard": {"runtime_jobs_url": "http://127.0.0.1:8780/monitor/jobs"}
+                'dashboard':{'runtime_jobs_url':'http://127.0.0.1:8780/monitor/jobs'}
             })
         self.assertTrue(available)
         self.assertEqual(jobs[0]["role"], "seo-analyst")
         self.assertNotIn("goal", jobs[0])
         self.assertNotIn("result", jobs[0])
+
+
+class RuntimeRoleGroups(unittest.TestCase):
+    def test_groups_active_runs_by_project_and_uses_czech_role_labels(self):
+        groups, history = dashboard._runtime_groups([
+            {'project':'agentsmon','role':'developer','status':'running','label':'Oprava feedu'},
+            {'project':'agentsmon','role':'developer','status':'completed','label':'Starší práce'},
+            {'project':'web','role':'content-reviewer','status':'verifying'},
+        ], [{'role':'content-reviewer','project':'agentsmon'}])
+        agentsmon = next(group for group in groups if group['project']=='agentsmon')
+        developer = next(role for role in agentsmon['roles'] if role['label']=='Vývojář')
+        reviewer = next(role for role in agentsmon['roles'] if role['label']=='Kontrolor obsahu')
+        self.assertEqual([run['label'] for run in developer['runs']], ['Oprava feedu'])
+        self.assertEqual(reviewer['runs'], [])
+        self.assertEqual([run['label'] for run in history], ['Starší práce'])
+
+    def test_known_empty_roles_and_unknown_future_roles_are_safe(self):
+        groups, _ = dashboard._runtime_groups(
+            [{'project':'agentsmon','role':'future-role','status':'cancel_requested'}], [])
+        roles = next(group for group in groups if group['project']=='agentsmon')['roles']
+        self.assertIn('Vývojář', [role['label'] for role in roles])
+        unknown = next(role for role in roles if role['label']=='Neznámá role')
+        self.assertEqual(unknown['runs'][0]['status'], 'cancel_requested')
+
+    def test_history_keeps_runtime_measurements_and_page_marks_missing_ones(self):
+        _, history = dashboard._runtime_groups([{
+            'project':'agentsmon', 'role':'developer', 'status':'completed',
+            'started_at':'2026-09-11T10:00:00Z', 'finished_at':'2026-09-11T10:02:30Z',
+            'duration_seconds':150, 'token_usage':{'total_tokens':1500},
+        }, {'project':'agentsmon', 'role':'developer', 'status':'failed'}], [])
+        self.assertEqual(history[0]['duration_seconds'], 150)
+        self.assertEqual(history[0]['token_usage'], {'total_tokens':1500})
+        self.assertNotIn('token_usage', history[1])
+        self.assertIn('Začátek:', dashboard.PAGE)
+        self.assertIn('Konec:', dashboard.PAGE)
+        self.assertIn('Délka:', dashboard.PAGE)
+        self.assertIn('Tokeny:', dashboard.PAGE)
+        self.assertIn('nedostupné', dashboard.PAGE)
 
 
 if __name__ == "__main__":
