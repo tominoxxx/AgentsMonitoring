@@ -16,7 +16,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from . import config, detect
+from . import config, detect, failover, health, notify
 
 
 def _attempts_path() -> Path:
@@ -94,10 +94,38 @@ def _alive(name: str, match_kw: str, sessions: dict, children: dict, procs: dict
     return True, any(match_kw in procs.get(p, "") for p in tree)
 
 
+def _resolve_restart(agent: dict, cwd: str) -> str:
+    """Expand ``{codex_session}`` in a restart command to the session that actually exists now.
+
+    Pinning a rollout id into the config is a trap with a long fuse: the command keeps
+    working until that rollout is gone, and then keepalive "restarts" the agent into a
+    broken resume forever. Because the process does come up, a liveness-only supervisor
+    reports success every single pass — this is the same blind spot agentsmon.health
+    exists to close, so it must not be re-opened by the config.
+
+    When nothing can be resolved, ``restart_fallback`` (a command that starts fresh
+    rather than resuming) is used instead of guessing.
+    """
+    cmd = agent.get("restart", "")
+    if "{codex_session}" not in cmd:
+        return cmd
+    sid = None
+    try:
+        sid = detect._codex_session_for_cwd(cwd)
+    except Exception:
+        sid = None
+    if sid:
+        return cmd.replace("{codex_session}", sid)
+    fallback = agent.get("restart_fallback", "")
+    _log(f"agent '{agent.get('name')}': no Codex rollout for {cwd} → "
+         f"{'starting fresh' if fallback else 'no usable restart command'}")
+    return fallback
+
+
 def _start(agent: dict, tmux_bin: str, recreate: bool = False) -> None:
     name = agent["name"]
     cwd = os.path.expanduser(agent.get("cwd") or str(Path.home()))
-    cmd = agent.get("restart", "")
+    cmd = _resolve_restart(agent, cwd)
     if recreate:
         # The session survives but the agent won't relaunch into it (the pane is stuck in a
         # half-dead state). Kill it so it's recreated clean instead of send-keys'ing into the mess.
@@ -120,6 +148,17 @@ def tick(cfg: dict) -> int:
     procs, children = detect._proc_table()
     restarts = 0
     attempts = _load_attempts()
+    # A live agent still has to be able to take work; see agentsmon.health for why liveness
+    # alone is the wrong question. Labels come from the same discovery the dashboard uses, so
+    # an expected-model check compares against exactly what the UI shows.
+    watch_health = cfg.get("health", {}).get("enabled", True)
+    labels: dict = {}
+    if watch_health:
+        try:
+            labels = {a["name"]: a.get("label") for a in detect.discover_agents(config.agent_matches(cfg))}
+        except Exception:                     # discovery must never block supervision
+            labels = {}
+    verdicts: list[dict] = []
     for a in cfg.get("agents", []):
         if not a.get("enabled", True):
             continue
@@ -127,6 +166,8 @@ def tick(cfg: dict) -> int:
         exists, alive = _alive(name, a.get("match", ""), sessions, children, procs)
         if alive:
             attempts.pop(name, None)          # recovered → clear the failure counter
+            if watch_health:
+                verdicts.append(health.check(a, tmux_bin, label=labels.get(name)))
             continue
         n = attempts.get(name, 0) + 1
         attempts[name] = n
@@ -156,7 +197,32 @@ def tick(cfg: dict) -> int:
             subprocess.run(spec["restart"], shell=True, capture_output=True, timeout=30)
             restarts += 1
     _save_attempts(attempts)
+    if watch_health:
+        _report_health(cfg, verdicts)
+        # Routing runs off the same verdicts, after they have been reported: the user should
+        # learn WHY the bot changed hands before being told that it did.
+        try:
+            for notice in failover.apply(cfg, verdicts, tmux_bin):
+                _log(notice.replace("\n", " | "))
+                notify.send(cfg, notice)
+        except Exception as exc:          # routing must never break supervision
+            _log(f"failover pass failed: {type(exc).__name__}: {exc}")
     return restarts
+
+
+def _report_health(cfg: dict, verdicts: list[dict]) -> None:
+    """Log and announce health *edges* only, then persist the current verdicts.
+
+    A degraded agent is deliberately not restarted. Bouncing a session that is refusing work
+    because of a provider quota loses its context and fixes nothing — the supervisor's job
+    here is to say so, not to act.
+    """
+    previous = health.load_state()
+    for kind, verdict in health.transitions(previous, verdicts):
+        line = health.describe(kind, verdict)
+        _log(line.replace("\n", " | "))
+        notify.send(cfg, line)
+    health.save_state({v["name"]: v for v in verdicts})
 
 
 def run(loop: bool = False) -> int:

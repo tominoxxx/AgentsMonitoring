@@ -45,6 +45,19 @@ DEFAULTS = {
     },
     "probe": {"interval_seconds": 60, "sla_window_days": 90, "timeline_days": 90, "min_outage_samples": 3},
     "keepalive": {"enabled": True, "interval_seconds": 60},
+    # Liveness is not readiness: an agent can run for days while refusing every turn. Keepalive
+    # reads each live agent's own pane for provider refusals (quota, rate limit, expired login)
+    # and compares its model against an optional per-agent ``expected_model``. Report only —
+    # a degraded agent is never restarted, because a restart loses context and fixes nothing.
+    "health": {"enabled": True},
+    # Where health edges are announced. ``token_file`` may point at the agent2telegram config,
+    # so no second copy of the bot token exists; ``chat_id`` defaults to its first allowed user.
+    "notify": {"telegram": {"enabled": False, "token": "", "token_file": "", "chat_id": None}},
+    # Hand a bot to a stand-in agent while its own agent is degraded. Each route: agent (the
+    # watched tmux session), config_link (a symlink the bridge follows) with primary_config /
+    # fallback_config, unit (restarted to pick the new config up), and the fallback_session /
+    # fallback_command / fallback_match describing the stand-in. See agentsmon.failover.
+    "failover": {"enabled": False, "routes": []},
 }
 
 
